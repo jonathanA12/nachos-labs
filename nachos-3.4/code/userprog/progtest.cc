@@ -37,13 +37,7 @@ if (currentThread->processId == -1) {
     currentThread->processId = 0;
     currentThread->parentProcessId = -1;
 
-    processLock->P();
-
-ProcessInfo *info = new ProcessInfo(0, -1);
-info->next = processList;
-processList = info;
-
-processLock->V();
+    RegisterInitialProcess(currentThread);
 }
 
     delete executable;			// close file

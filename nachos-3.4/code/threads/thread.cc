@@ -44,7 +44,8 @@ processId = -1;
 parentProcessId = -1;
 exitStatus = 0;
 hasExited = false;
-    
+killRequested = false;
+killRequestedBy = -1;
 #endif
 }
 

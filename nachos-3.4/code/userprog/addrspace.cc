@@ -65,57 +65,82 @@ AddrSpace::AddrSpace(OpenFile *executable)
     NoffHeader noffH;
     unsigned int i, size;
 
-    executable->ReadAt((char *)&noffH, sizeof(noffH), 0);
-    if ((noffH.noffMagic != NOFFMAGIC) && 
-		(WordToHost(noffH.noffMagic) == NOFFMAGIC))
-    	SwapHeader(&noffH);
-    ASSERT(noffH.noffMagic == NOFFMAGIC);
+    valid = FALSE;
+    pageTable = NULL;
+    numPages = 0;
 
-// how big is address space?
-    size = noffH.code.size + noffH.initData.size + noffH.uninitData.size 
-			+ UserStackSize;	// we need to increase the size
-						// to leave room for the stack
+    if (executable == NULL)
+        return;
+
+    if (executable->ReadAt((char *)&noffH,
+                           sizeof(noffH), 0) != sizeof(noffH))
+        return;
+
+    if ((noffH.noffMagic != NOFFMAGIC) &&
+        (WordToHost(noffH.noffMagic) == NOFFMAGIC))
+        SwapHeader(&noffH);
+
+    if (noffH.noffMagic != NOFFMAGIC)
+        return;
+
+    if (noffH.code.size < 0 ||
+        noffH.initData.size < 0 ||
+        noffH.uninitData.size < 0 ||
+        noffH.code.virtualAddr < 0 ||
+        noffH.initData.virtualAddr < 0 ||
+        noffH.uninitData.virtualAddr < 0)
+        return;
+
+    size = noffH.code.size +
+           noffH.initData.size +
+           noffH.uninitData.size +
+           UserStackSize;
+
     numPages = divRoundUp(size, PageSize);
+
+    if (numPages == 0 || numPages > NumPhysPages) {
+        numPages = 0;
+        return;
+    }
+
     size = numPages * PageSize;
 
-    ASSERT(numPages <= NumPhysPages);		// check we're not trying
-						// to run anything too big --
-						// at least until we have
-						// virtual memory
+    DEBUG('a', "Initializing address space, num pages %d, size %d\n",
+          numPages, size);
 
-    DEBUG('a', "Initializing address space, num pages %d, size %d\n", 
-					numPages, size);
-// first, set up the translation 
     pageTable = new TranslationEntry[numPages];
+
     for (i = 0; i < numPages; i++) {
-	pageTable[i].virtualPage = i;	// for now, virtual page # = phys page #
-	pageTable[i].physicalPage = i;
-	pageTable[i].valid = TRUE;
-	pageTable[i].use = FALSE;
-	pageTable[i].dirty = FALSE;
-	pageTable[i].readOnly = FALSE;  // if the code segment was entirely on 
-					// a separate page, we could set its 
-					// pages to be read-only
+        pageTable[i].virtualPage = i;
+        pageTable[i].physicalPage = i;
+        pageTable[i].valid = TRUE;
+        pageTable[i].use = FALSE;
+        pageTable[i].dirty = FALSE;
+        pageTable[i].readOnly = FALSE;
     }
-    
-// zero out the entire address space, to zero the unitialized data segment 
-// and the stack segment
+
     bzero(machine->mainMemory, size);
 
-// then, copy in the code and data segments into memory
     if (noffH.code.size > 0) {
-        DEBUG('a', "Initializing code segment, at 0x%x, size %d\n", 
-			noffH.code.virtualAddr, noffH.code.size);
-        executable->ReadAt(&(machine->mainMemory[noffH.code.virtualAddr]),
-			noffH.code.size, noffH.code.inFileAddr);
-    }
-    if (noffH.initData.size > 0) {
-        DEBUG('a', "Initializing data segment, at 0x%x, size %d\n", 
-			noffH.initData.virtualAddr, noffH.initData.size);
-        executable->ReadAt(&(machine->mainMemory[noffH.initData.virtualAddr]),
-			noffH.initData.size, noffH.initData.inFileAddr);
+        executable->ReadAt(
+            &(machine->mainMemory[noffH.code.virtualAddr]),
+            noffH.code.size,
+            noffH.code.inFileAddr);
     }
 
+    if (noffH.initData.size > 0) {
+        executable->ReadAt(
+            &(machine->mainMemory[noffH.initData.virtualAddr]),
+            noffH.initData.size,
+            noffH.initData.inFileAddr);
+    }
+
+    valid = TRUE;
+
+    printf("Loaded Program: %d code | %d data | %d bss\n",
+           noffH.code.size,
+           noffH.initData.size,
+           noffH.uninitData.size);
 }
 
 //----------------------------------------------------------------------
@@ -125,9 +150,12 @@ AddrSpace::AddrSpace(OpenFile *executable)
 
 AddrSpace::~AddrSpace()
 {
-   delete pageTable;
+    delete[] pageTable;
 }
-
+bool AddrSpace::IsValid() const
+{
+    return valid;
+}
 //----------------------------------------------------------------------
 // AddrSpace::InitRegisters
 // 	Set the initial values for the user-level register set.

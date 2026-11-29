@@ -126,11 +126,17 @@ class Thread {
     void SaveUserState();		// save user-level register state
     void RestoreUserState();		// restore user-level register state
 
-    AddrSpace *space;
+AddrSpace *space;
+
 int processId;
 int parentProcessId;
 int exitStatus;
-bool hasExited;			// User code this thread is running.
+
+bool hasExited;
+
+// Process termination support
+bool killRequested;
+int killRequestedBy;
 #endif
 };
 

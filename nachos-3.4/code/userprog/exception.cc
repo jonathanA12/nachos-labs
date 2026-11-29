@@ -1,98 +1,210 @@
-// exception.cc 
-//	Entry point into the Nachos kernel from user programs.
-//	There are two kinds of things that can cause control to
-//	transfer back to here from user code:
-//
-//	syscall -- The user code explicitly requests to call a procedure
-//	in the Nachos kernel.  Right now, the only function we support is
-//	"Halt".
-//
-//	exceptions -- The user code does something that the CPU can't handle.
-//	For instance, accessing memory that doesn't exist, arithmetic errors,
-//	etc.  
-//
-//	Interrupts (which can also cause control to transfer from user
-//	code into the Nachos kernel) are handled elsewhere.
-//
-// For now, this only handles the Halt() system call.
-// Everything else core dumps.
-//
-// Copyright (c) 1992-1993 The Regents of the University of California.
-// All rights reserved.  See copyright.h for copyright notice and limitation 
-// of liability and disclaimer of warranty provisions.
-
 #include "copyright.h"
 #include "system.h"
 #include "syscall.h"
 #include "process.h"
+#include "addrspace.h"
+
+// Copy a filename from user memory into kernel memory.
+static bool CopyStringFromUser(int address, char *buffer,
+                               int maxLength)
+{
+    if (address < 0)
+        return false;
+
+    for (int i = 0; i < maxLength; i++) {
+        int value;
+
+        if (!machine->ReadMem(address + i, 1, &value))
+            return false;
+
+        buffer[i] = (char)value;
+
+        if (buffer[i] == '\0')
+            return i > 0;
+    }
+
+    buffer[maxLength - 1] = '\0';
+
+    return false;
+}
+
+// Update the MIPS program counter after a system call.
+static void AdvanceProgramCounter()
+{
+    machine->WriteRegister(PrevPCReg,
+                           machine->ReadRegister(PCReg));
+
+    machine->WriteRegister(PCReg,
+                           machine->ReadRegister(NextPCReg));
+
+    machine->WriteRegister(NextPCReg,
+                           machine->ReadRegister(NextPCReg) + 4);
+}
+
+// Terminate the currently executing process.
+static void TerminateCurrentProcess(int status)
+{
+    int pid = currentThread->processId;
+
+    if (currentThread->killRequested) {
+        printf("Process %d killed process %d\n",
+               currentThread->killRequestedBy, pid);
+    }
+
+    printf("Process %d exits with %d\n", pid, status);
+
+    currentThread->exitStatus = status;
+    currentThread->hasExited = true;
+
+    RecordProcessExit(pid, status);
+
+    AddrSpace *space = currentThread->space;
+
+    currentThread->space = NULL;
+
+    delete space;
+
+    currentThread->Finish();
+}
+
+// Implement Exec().
+static void HandleExec(int filenameAddress)
+{
+    char filename[128];
+
+    if (!CopyStringFromUser(filenameAddress,
+                            filename,
+                            sizeof(filename))) {
+
+        machine->WriteRegister(2, -1);
+        return;
+    }
+
+    printf("Exec Program: %d loading %s\n",
+           currentThread->processId, filename);
+
+    OpenFile *executable = fileSystem->Open(filename);
+
+    if (executable == NULL) {
+        machine->WriteRegister(2, -1);
+        return;
+    }
+
+    AddrSpace *newSpace = new AddrSpace(executable);
+
+    delete executable;
+
+    if (!newSpace->IsValid()) {
+        delete newSpace;
+        machine->WriteRegister(2, -1);
+        return;
+    }
+
+    // Replace the existing address space.
+    AddrSpace *oldSpace = currentThread->space;
+
+    currentThread->space = newSpace;
+
+    delete oldSpace;
+
+    // Initialize the new program.
+    newSpace->InitRegisters();
+    newSpace->RestoreState();
+
+    // Start executing the new program.
+    machine->Run();
+
+    ASSERT(FALSE);
+}
 
 //----------------------------------------------------------------------
 // ExceptionHandler
-// 	Entry point into the Nachos kernel.  Called when a user program
-//	is executing, and either does a syscall, or generates an addressing
-//	or arithmetic exception.
-//
-// 	For system calls, the following is the calling convention:
-//
-// 	system call code -- r2
-//		arg1 -- r4
-//		arg2 -- r5
-//		arg3 -- r6
-//		arg4 -- r7
-//
-//	The result of the system call, if any, must be put back into r2. 
-//
-// And don't forget to increment the pc before returning. (Or else you'll
-// loop making the same system call forever!
-//
-//	"which" is the kind of exception.  The list of possible exceptions 
-//	are in machine.h.
 //----------------------------------------------------------------------
 
-void
-ExceptionHandler(ExceptionType which)
+void ExceptionHandler(ExceptionType which)
 {
+    // Check whether this process has been asked to terminate.
+    if (which == SyscallException &&
+        currentThread->killRequested) {
+
+        TerminateCurrentProcess(-1);
+    }
+
+    if (which != SyscallException) {
+        printf("Unexpected user mode exception %d\n", which);
+        ASSERT(FALSE);
+        return;
+    }
+
     int type = machine->ReadRegister(2);
+    int pid = currentThread->processId;
 
-    if ((which == SyscallException) && (type == SC_Halt)) {
-	DEBUG('a', "Shutdown, initiated by user program.\n");
-   	interrupt->Halt();
-} else if ((which == SyscallException) && (type == SC_Yield)) {
-    DEBUG('a', "System Call: %d invoked Yield\n",
-          currentThread->processId);
-    currentThread->Yield();
-}
- else if ((which == SyscallException) && (type == SC_Join)) {
-DEBUG('a', "System Call: %d invoked Join\n",
-      currentThread->processId);
+    if (type == SC_Halt) {
 
-    int childPid = machine->ReadRegister(4);
+        DEBUG('a', "Shutdown, initiated by user program.\n");
 
-    int status = JoinChildProcess(currentThread->processId, childPid);
+        interrupt->Halt();
 
-    machine->WriteRegister(2, status);
- } else if ((which == SyscallException) && (type == SC_Exit)) {
-DEBUG('a', "System Call: %d invoked Exit\n",
-          currentThread->processId);
+    } else if (type == SC_Yield) {
+
+        printf("System Call: %d invoked Yield\n", pid);
+
+        currentThread->Yield();
+
+    } else if (type == SC_Exit) {
+
+        printf("System Call: %d invoked Exit\n", pid);
 
         int status = machine->ReadRegister(4);
-currentThread->exitStatus = status;
-currentThread->hasExited = true;
-RecordProcessExit(currentThread->processId, status);
 
-        DEBUG('a', "Process %d exits with %d\n", currentThread->processId, status);
+        TerminateCurrentProcess(status);
 
-        AddrSpace *space = currentThread->space;
-        currentThread->space = NULL;
-        delete space;
+    } else if (type == SC_Join) {
 
-        currentThread->Finish();
-}
-else {
-    printf("Unexpected user mode exception %d %d\n", which, type);
-    ASSERT(FALSE);
-}
-machine->WriteRegister(PrevPCReg, machine->ReadRegister(PCReg));
-machine->WriteRegister(PCReg, machine->ReadRegister(NextPCReg));
-machine->WriteRegister(NextPCReg, machine->ReadRegister(NextPCReg) + 4);
+        printf("System Call: %d invoked Join\n", pid);
+
+        int childPid = machine->ReadRegister(4);
+
+        int status = JoinChildProcess(pid, childPid);
+
+        machine->WriteRegister(2, status);
+
+    } else if (type == SC_Exec) {
+
+        printf("System Call: %d invoked Exec\n", pid);
+
+        int filenameAddress = machine->ReadRegister(4);
+
+        HandleExec(filenameAddress);
+
+    } else if (type == SC_Kill) {
+
+        printf("System Call: %d invoked Kill\n", pid);
+
+        int targetPid = machine->ReadRegister(4);
+
+        if (RequestProcessKill(pid, targetPid)) {
+
+            machine->WriteRegister(2, 0);
+
+            // Killing yourself means terminating immediately.
+            if (targetPid == pid)
+                TerminateCurrentProcess(-1);
+
+        } else {
+
+            printf("Process %d cannot kill process %d: doesn't exist\n",
+                   pid, targetPid);
+
+            machine->WriteRegister(2, -1);
+        }
+
+    } else {
+
+        printf("Unexpected system call %d\n", type);
+
+        ASSERT(FALSE);
+    }
+
+    AdvanceProgramCounter();
 }
