@@ -1,0 +1,10 @@
+Jonathan Augustin
+Christian Armas Rodriguez
+David HernandezDavid Hernandez
+
+
+Part A: Our experience installing Nachos started off somewhat difficult because the instructions provided were vague regarding the installation process. WE also experienced issues with the links provided in the document, which made it difficult to determine where and how Nachos should be downloaded and installed. After working through these issues as a group, we were able to connect to the FIU Ocelot server using SSH, create the necessary directories, download and extract Nachos version 3.4, and navigate to the correct code directory.
+
+Part B: We ran the threads demo from the threads directory using ./nachos, and it printed the two threads alternating and looping, matching the expected output. Then we ran the userprog demo from the userprog directory with ./nachos -x ../test/halt, which showed the machine halting along with the tick and I/O stats. Lastly, we also tried single-step mode with the -s flag to see how Nachos runs one instruction at a time.
+
+Part C: The thread class manages threads in nachos. It allows threads to start, run, yield the CPU, and finish. It also keeps track of which thread is currently running. The class helps nachos switch between different threads so they can share the CPU. Overall, the thread class provides the basic functions needed for multitasking in nachos.
