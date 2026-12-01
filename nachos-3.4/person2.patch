@@ -1,0 +1,1110 @@
+From b9bacab17e7b3bcdf01af528363a321e7099e855 Mon Sep 17 00:00:00 2001
+From: Christian Armas Rodriguez <christian@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 15:38:04 -0500
+Subject: [PATCH] Person 2: Memory Manager, AddrSpace (Translate/ReadFile),
+ Fork syscall + tests
+
+Rebased on David's Exec/Kill commit (26eb22c):
+- AddrSpace keeps David's header checks and IsValid() const, now backed
+  by MemoryManager pages instead of the 1:1 mapping
+- Fork added to David's exception.cc; registers child with
+  RegisterChildProcess + AttachProcessThread so Kill/Join work on it
+- test/Makefile builds all team tests (exec/kill included)
+- kill_test.c: move declaration to top of main for the C89 cross-gcc
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011PqtjTUcAPxR272KEfu51u
+---
+ nachos-3.4/code/Makefile.common           |   4 +-
+ nachos-3.4/code/machine/machine.h         |   4 +-
+ nachos-3.4/code/test/Makefile             |  52 +++-
+ nachos-3.4/code/test/fork_limit_test.c    |  46 ++++
+ nachos-3.4/code/test/fork_memory_test.c   |  49 ++++
+ nachos-3.4/code/test/fork_multi_test.c    |  52 ++++
+ nachos-3.4/code/test/fork_test.c          |  24 ++
+ nachos-3.4/code/test/kill_test.c          |   4 +-
+ nachos-3.4/code/threads/system.cc         |   4 +
+ nachos-3.4/code/threads/system.h          |   2 +
+ nachos-3.4/code/userprog/Makefile         |   5 +
+ nachos-3.4/code/userprog/addrspace.cc     | 300 +++++++++++++++++-----
+ nachos-3.4/code/userprog/addrspace.h      |  48 +++-
+ nachos-3.4/code/userprog/exception.cc     |  76 ++++++
+ nachos-3.4/code/userprog/memorymanager.cc |  72 ++++++
+ nachos-3.4/code/userprog/memorymanager.h  |  33 +++
+ nachos-3.4/code/userprog/progtest.cc      |   6 +
+ nachos-3.4/code/userprog/syscall.h        |   6 +-
+ 18 files changed, 710 insertions(+), 77 deletions(-)
+ create mode 100644 nachos-3.4/code/test/fork_limit_test.c
+ create mode 100644 nachos-3.4/code/test/fork_memory_test.c
+ create mode 100644 nachos-3.4/code/test/fork_multi_test.c
+ create mode 100644 nachos-3.4/code/test/fork_test.c
+ create mode 100644 nachos-3.4/code/userprog/memorymanager.cc
+ create mode 100644 nachos-3.4/code/userprog/memorymanager.h
+
+diff --git a/nachos-3.4/code/Makefile.common b/nachos-3.4/code/Makefile.common
+index 3ecf6bd..43a5490 100644
+--- a/nachos-3.4/code/Makefile.common
++++ b/nachos-3.4/code/Makefile.common
+@@ -69,6 +69,7 @@ THREAD_O =main.o list.o scheduler.o synch.o synchlist.o system.o thread.o \
+ 	utility.o threadtest.o interrupt.o stats.o sysdep.o timer.o
+ 
+ USERPROG_H = ../userprog/addrspace.h\
++	../userprog/memorymanager.h\
+ ../userprog/process.h\
+ 	../userprog/bitmap.h\
+ 	../filesys/filesys.h\
+@@ -79,6 +80,7 @@ USERPROG_H = ../userprog/addrspace.h\
+ 	../machine/translate.h
+ 
+ USERPROG_C = ../userprog/addrspace.cc\
++	../userprog/memorymanager.cc\
+ ../userprog/process.cc\
+ 	../userprog/bitmap.cc\
+ 	../userprog/exception.cc\
+@@ -88,7 +90,7 @@ USERPROG_C = ../userprog/addrspace.cc\
+ 	../machine/mipssim.cc\
+ 	../machine/translate.cc
+ 
+-USERPROG_O = addrspace.o process.o bitmap.o exception.o progtest.o console.o machine.o \
++USERPROG_O = addrspace.o memorymanager.o process.o bitmap.o exception.o progtest.o console.o machine.o \
+ 	mipssim.o translate.o
+ 
+ VM_H = 
+diff --git a/nachos-3.4/code/machine/machine.h b/nachos-3.4/code/machine/machine.h
+index 6062388..99b8cd5 100644
+--- a/nachos-3.4/code/machine/machine.h
++++ b/nachos-3.4/code/machine/machine.h
+@@ -32,7 +32,9 @@
+ 					// the disk sector size, for
+ 					// simplicity
+ 
+-#define NumPhysPages    32
++#define NumPhysPages    128	// Project 2: was 32 -- too small to hold
++				// a parent + 3 forked processes (each
++				// needs ~12-16 pages incl. 1KB stack)
+ #define MemorySize 	(NumPhysPages * PageSize)
+ #define TLBSize		4		// if there is a TLB, make it small
+ 
+diff --git a/nachos-3.4/code/test/Makefile b/nachos-3.4/code/test/Makefile
+index f91b5e2..e888c1c 100644
+--- a/nachos-3.4/code/test/Makefile
++++ b/nachos-3.4/code/test/Makefile
+@@ -35,7 +35,9 @@ CPP = gcc -m32 -E
+ INCDIR =-I../userprog -I../threads
+ CFLAGS = -G 0 -c $(INCDIR)
+ 
+-all: halt shell matmult sort
++all: halt shell matmult sort exit_test yield_test join_invalid_test \
++	fork_test fork_multi_test fork_memory_test fork_limit_test \
++	exec_test exec_target exec_invalid_test kill_test
+ 
+ start.o: start.s ../userprog/syscall.h
+ 	$(CPP) $(CPPFLAGS) start.c > strt.s
+@@ -83,3 +85,51 @@ join_invalid_test.o: join_invalid_test.c
+ join_invalid_test: join_invalid_test.o start.o
+ 	$(LD) $(LDFLAGS) start.o join_invalid_test.o -o join_invalid_test.coff
+ 	../bin/coff2noff join_invalid_test.coff join_invalid_test
++
++fork_test.o: fork_test.c
++	$(CC) $(CFLAGS) -c fork_test.c
++fork_test: fork_test.o start.o
++	$(LD) $(LDFLAGS) start.o fork_test.o -o fork_test.coff
++	../bin/coff2noff fork_test.coff fork_test
++
++fork_multi_test.o: fork_multi_test.c
++	$(CC) $(CFLAGS) -c fork_multi_test.c
++fork_multi_test: fork_multi_test.o start.o
++	$(LD) $(LDFLAGS) start.o fork_multi_test.o -o fork_multi_test.coff
++	../bin/coff2noff fork_multi_test.coff fork_multi_test
++
++fork_memory_test.o: fork_memory_test.c
++	$(CC) $(CFLAGS) -c fork_memory_test.c
++fork_memory_test: fork_memory_test.o start.o
++	$(LD) $(LDFLAGS) start.o fork_memory_test.o -o fork_memory_test.coff
++	../bin/coff2noff fork_memory_test.coff fork_memory_test
++
++fork_limit_test.o: fork_limit_test.c
++	$(CC) $(CFLAGS) -c fork_limit_test.c
++fork_limit_test: fork_limit_test.o start.o
++	$(LD) $(LDFLAGS) start.o fork_limit_test.o -o fork_limit_test.coff
++	../bin/coff2noff fork_limit_test.coff fork_limit_test
++
++exec_test.o: exec_test.c
++	$(CC) $(CFLAGS) -c exec_test.c
++exec_test: exec_test.o start.o
++	$(LD) $(LDFLAGS) start.o exec_test.o -o exec_test.coff
++	../bin/coff2noff exec_test.coff exec_test
++
++exec_target.o: exec_target.c
++	$(CC) $(CFLAGS) -c exec_target.c
++exec_target: exec_target.o start.o
++	$(LD) $(LDFLAGS) start.o exec_target.o -o exec_target.coff
++	../bin/coff2noff exec_target.coff exec_target
++
++exec_invalid_test.o: exec_invalid_test.c
++	$(CC) $(CFLAGS) -c exec_invalid_test.c
++exec_invalid_test: exec_invalid_test.o start.o
++	$(LD) $(LDFLAGS) start.o exec_invalid_test.o -o exec_invalid_test.coff
++	../bin/coff2noff exec_invalid_test.coff exec_invalid_test
++
++kill_test.o: kill_test.c
++	$(CC) $(CFLAGS) -c kill_test.c
++kill_test: kill_test.o start.o
++	$(LD) $(LDFLAGS) start.o kill_test.o -o kill_test.coff
++	../bin/coff2noff kill_test.coff kill_test
+diff --git a/nachos-3.4/code/test/fork_limit_test.c b/nachos-3.4/code/test/fork_limit_test.c
+new file mode 100644
+index 0000000..cb89926
+--- /dev/null
++++ b/nachos-3.4/code/test/fork_limit_test.c
+@@ -0,0 +1,46 @@
++/* fork_limit_test.c  (Person 2 - Christian)
++ *	Tests the Memory Manager:
++ *	  1. keep forking until Fork returns -1 (physical memory is full)
++ *	  2. Join every child (their pages are given back on Exit)
++ *	  3. Fork once more -- this must work again because the memory
++ *	     was freed.
++ *
++ *	Exit status = (number of children that fit) * 10 + (1 if the
++ *	              fork after cleanup worked, 0 if not)
++ *	You should also see a "Not enough memory to fork" message.
++ */
++#include "syscall.h"
++
++#define MAX_CHILDREN 20
++
++void child()
++{
++    Exit(1);
++}
++
++int main()
++{
++    int pids[MAX_CHILDREN];
++    int count = 0;
++    int i, pid, again = 0;
++
++    /* children don't run until we Join/Yield, so they all stay in memory */
++    while (count < MAX_CHILDREN) {
++        pid = Fork(child);
++        if (pid < 0)
++            break;
++        pids[count] = pid;
++        count++;
++    }
++
++    for (i = 0; i < count; i++)
++        Join(pids[i]);
++
++    pid = Fork(child);          /* memory should be free again */
++    if (pid >= 0) {
++        Join(pid);
++        again = 1;
++    }
++
++    Exit(count * 10 + again);
++}
+diff --git a/nachos-3.4/code/test/fork_memory_test.c b/nachos-3.4/code/test/fork_memory_test.c
+new file mode 100644
+index 0000000..5dc48d7
+--- /dev/null
++++ b/nachos-3.4/code/test/fork_memory_test.c
+@@ -0,0 +1,49 @@
++/* fork_memory_test.c  (Person 2 - Christian)
++ *	Checks that Fork really COPIES the parent's memory:
++ *	  - the child sees the values the parent had when it forked
++ *	  - when the child changes memory, the parent's copy is untouched
++ *	Uses a global in the data segment and an array in bss that spans
++ *	several pages.
++ *
++ *	Expected: child exits with 1 (it saw the right values) and
++ *	          "Process 0 exits with 1" (parent's memory unchanged).
++ *	          0 means a check failed, -1 means Fork failed.
++ */
++#include "syscall.h"
++
++int value = 100;                /* initialized data */
++int buffer[100];                /* uninitialized data (bss), > 3 pages */
++
++void child()
++{
++    int ok = 1;
++
++    if (value != 111) ok = 0;           /* copy of parent's value */
++    if (buffer[0] != 3) ok = 0;
++    if (buffer[99] != 4) ok = 0;
++
++    value = 999;                        /* change OUR copy only */
++    buffer[0] = 7;
++    buffer[99] = 8;
++
++    Exit(ok);
++}
++
++int main()
++{
++    int pid, childOk;
++
++    value = 111;
++    buffer[0] = 3;
++    buffer[99] = 4;
++
++    pid = Fork(child);
++    if (pid < 0)
++        Exit(-1);
++
++    childOk = Join(pid);
++
++    if (childOk == 1 && value == 111 && buffer[0] == 3 && buffer[99] == 4)
++        Exit(1);                        /* pass */
++    Exit(0);                            /* fail */
++}
+diff --git a/nachos-3.4/code/test/fork_multi_test.c b/nachos-3.4/code/test/fork_multi_test.c
+new file mode 100644
+index 0000000..0d3048a
+--- /dev/null
++++ b/nachos-3.4/code/test/fork_multi_test.c
+@@ -0,0 +1,52 @@
++/* fork_multi_test.c  (Person 2 - Christian)
++ *	Runs 3 forked processes at the same time.  Each child Yields a few
++ *	times (so the processes take turns on the CPU) and then exits with
++ *	its own status.  The parent Joins all three and exits with the sum.
++ *
++ *	Expected: children exit with 10, 20, 30 and
++ *	          "Process 0 exits with 60"
++ *	          (-1 means a Fork failed / not enough memory)
++ */
++#include "syscall.h"
++
++void childA()
++{
++    int i;
++    for (i = 0; i < 3; i++)
++        Yield();
++    Exit(10);
++}
++
++void childB()
++{
++    int i;
++    for (i = 0; i < 3; i++)
++        Yield();
++    Exit(20);
++}
++
++void childC()
++{
++    int i;
++    for (i = 0; i < 3; i++)
++        Yield();
++    Exit(30);
++}
++
++int main()
++{
++    int a, b, c, total;
++
++    a = Fork(childA);
++    b = Fork(childB);
++    c = Fork(childC);
++    if (a < 0 || b < 0 || c < 0)
++        Exit(-1);
++
++    Yield();                    /* let the children start */
++
++    total = Join(a);
++    total = total + Join(b);
++    total = total + Join(c);
++    Exit(total);                /* should be 60 */
++}
+diff --git a/nachos-3.4/code/test/fork_test.c b/nachos-3.4/code/test/fork_test.c
+new file mode 100644
+index 0000000..87a725b
+--- /dev/null
++++ b/nachos-3.4/code/test/fork_test.c
+@@ -0,0 +1,24 @@
++/* fork_test.c  (Person 2 - Christian)
++ *	Basic Fork test: parent forks one child, the child exits with 5,
++ *	the parent Joins it and exits with the child's status.
++ *
++ *	Expected: "Process 1 exits with 5" then "Process 0 exits with 5"
++ */
++#include "syscall.h"
++
++void child()
++{
++    Exit(5);
++}
++
++int main()
++{
++    int pid, status;
++
++    pid = Fork(child);
++    if (pid < 0)
++        Exit(-1);               /* fork failed */
++
++    status = Join(pid);
++    Exit(status);               /* should be 5 */
++}
+diff --git a/nachos-3.4/code/test/kill_test.c b/nachos-3.4/code/test/kill_test.c
+index 8bac559..6234fad 100644
+--- a/nachos-3.4/code/test/kill_test.c
++++ b/nachos-3.4/code/test/kill_test.c
+@@ -10,6 +10,8 @@ void victim()
+ int main()
+ {
+     SpaceId victimPid;
++    int status;     /* declared at top: old MIPS gcc (C89) rejects
++                       declarations after statements */
+ 
+     victimPid = Fork(victim);
+ 
+@@ -23,7 +25,7 @@ int main()
+         Exit(2);
+     }
+ 
+-    int status = Join(victimPid);
++    status = Join(victimPid);
+ 
+     if (status != -1) {
+         Exit(3);
+diff --git a/nachos-3.4/code/threads/system.cc b/nachos-3.4/code/threads/system.cc
+index 6d4fbdd..2bd072e 100644
+--- a/nachos-3.4/code/threads/system.cc
++++ b/nachos-3.4/code/threads/system.cc
+@@ -32,6 +32,7 @@ SynchDisk   *synchDisk;
+ 
+ #ifdef USER_PROGRAM	// requires either FILESYS or FILESYS_STUB
+ Machine *machine;	// user program memory and registers
++MemoryManager *memManager;	// Project 2: tracks free physical pages
+ #endif
+ 
+ #ifdef NETWORK
+@@ -157,6 +158,7 @@ nextProcessId = 1;
+     
+ #ifdef USER_PROGRAM
+     machine = new Machine(debugUserProg);	// this must come first
++    memManager = new MemoryManager(NumPhysPages);	// Project 2
+ #endif
+ 
+ #ifdef FILESYS
+@@ -186,6 +188,8 @@ Cleanup()
+     
+ #ifdef USER_PROGRAM
+     delete machine;
++    delete memManager;		// Project 2
++    memManager = NULL;
+ 
+     ProcessInfo *info = processList;
+     while (info != NULL) {
+diff --git a/nachos-3.4/code/threads/system.h b/nachos-3.4/code/threads/system.h
+index 0f66d40..c605b17 100644
+--- a/nachos-3.4/code/threads/system.h
++++ b/nachos-3.4/code/threads/system.h
+@@ -31,7 +31,9 @@ extern Timer *timer;				// the hardware alarm clock
+ 
+ #ifdef USER_PROGRAM
+ #include "machine.h"
++#include "memorymanager.h"
+ extern Machine* machine;	// user program memory and registers
++extern MemoryManager *memManager;	// Project 2: free physical pages
+ #endif
+ 
+ #ifdef FILESYS_NEEDED 		// FILESYS or FILESYS_STUB 
+diff --git a/nachos-3.4/code/userprog/Makefile b/nachos-3.4/code/userprog/Makefile
+index dd09d2e..ca4db1e 100644
+--- a/nachos-3.4/code/userprog/Makefile
++++ b/nachos-3.4/code/userprog/Makefile
+@@ -25,6 +25,11 @@ C_OFILES = $(THREAD_O) $(USERPROG_O)
+ include ../Makefile.common
+ include ../Makefile.dep
+ #-----------------------------------------------------------------
++# Project 2: rule for the new Memory Manager so "make nachos" works even
++# before "make depend" is re-run (make depend will regenerate it).
++memorymanager.o: ../userprog/memorymanager.cc ../userprog/memorymanager.h \
++ ../userprog/bitmap.h ../threads/system.h
++
+ # DO NOT DELETE THIS LINE -- make depend uses it
+ # DEPENDENCIES MUST END AT END OF FILE
+ main.o: ../threads/main.cc /usr/include/stdc-predef.h \
+diff --git a/nachos-3.4/code/userprog/addrspace.cc b/nachos-3.4/code/userprog/addrspace.cc
+index 29ea0d7..9a2bf61 100644
+--- a/nachos-3.4/code/userprog/addrspace.cc
++++ b/nachos-3.4/code/userprog/addrspace.cc
+@@ -45,6 +45,50 @@ SwapHeader (NoffHeader *noffH)
+ 	noffH->uninitData.inFileAddr = WordToHost(noffH->uninitData.inFileAddr);
+ }
+ 
++//----------------------------------------------------------------------
++// AddrSpace::AllocatePages
++//	Build a page table of numPages entries and back every virtual page
++//	with a free physical page from the MemoryManager.  Pages do NOT
++//	have to be contiguous -- the page table hides that from the user
++//	program.
++//
++//	If there is not enough free memory nothing is allocated and FALSE
++//	is returned.
++//----------------------------------------------------------------------
++
++bool
++AddrSpace::AllocatePages()
++{
++    unsigned int i;
++
++    pageTable = NULL;
++
++    // Check first so we never end up holding half of the pages we need.
++    // (Kernel code is not preempted between this check and the getPage
++    // calls below unless a thread blocks, which it does not here.)
++    if (numPages > (unsigned int) memManager->getAvailable()) {
++	DEBUG('a', "Not enough memory: need %d pages, %d free\n",
++	      numPages, memManager->getAvailable());
++	return FALSE;
++    }
++
++    pageTable = new TranslationEntry[numPages];
++    for (i = 0; i < numPages; i++) {
++	int physPage = memManager->getPage();
++	ASSERT(physPage >= 0);			// we checked above
++
++	pageTable[i].virtualPage = i;
++	pageTable[i].physicalPage = physPage;
++	pageTable[i].valid = TRUE;
++	pageTable[i].use = FALSE;
++	pageTable[i].dirty = FALSE;
++	pageTable[i].readOnly = FALSE;	// if the code segment was entirely on 
++					// a separate page, we could set its 
++					// pages to be read-only
++    }
++    return TRUE;
++}
++
+ //----------------------------------------------------------------------
+ // AddrSpace::AddrSpace
+ // 	Create an address space to run a user program.
+@@ -53,9 +97,12 @@ SwapHeader (NoffHeader *noffH)
+ //
+ //	Assumes that the object code file is in NOFF format.
+ //
+-//	First, set up the translation from program memory to physical 
+-//	memory.  For now, this is really simple (1:1), since we are
+-//	only uniprogramming, and we have a single unsegmented page table
++//	Project 2: physical pages come from the MemoryManager, so the
++//	program can live anywhere in memory next to other programs.  The
++//	code and data are copied in with ReadFile(), which goes through
++//	Translate() one page at a time.
++//
++//	If memory is full, IsValid() returns FALSE afterwards.
+ //
+ //	"executable" is the file containing the object code to load into memory
+ //----------------------------------------------------------------------
+@@ -70,92 +117,227 @@ AddrSpace::AddrSpace(OpenFile *executable)
+     numPages = 0;
+ 
+     if (executable == NULL)
+-        return;
+-
+-    if (executable->ReadAt((char *)&noffH,
+-                           sizeof(noffH), 0) != sizeof(noffH))
+-        return;
+-
+-    if ((noffH.noffMagic != NOFFMAGIC) &&
+-        (WordToHost(noffH.noffMagic) == NOFFMAGIC))
+-        SwapHeader(&noffH);
+-
+-    if (noffH.noffMagic != NOFFMAGIC)
+-        return;
+-
+-    if (noffH.code.size < 0 ||
+-        noffH.initData.size < 0 ||
+-        noffH.uninitData.size < 0 ||
+-        noffH.code.virtualAddr < 0 ||
+-        noffH.initData.virtualAddr < 0 ||
+-        noffH.uninitData.virtualAddr < 0)
+-        return;
++	return;
++
++    if (executable->ReadAt((char *)&noffH, sizeof(noffH), 0)
++	    != sizeof(noffH))
++	return;
++
++    if ((noffH.noffMagic != NOFFMAGIC) && 
++		(WordToHost(noffH.noffMagic) == NOFFMAGIC))
++    	SwapHeader(&noffH);
++    if (noffH.noffMagic != NOFFMAGIC) {
++	printf("AddrSpace: not a NOFF executable\n");
++	return;
++    }
+ 
+-    size = noffH.code.size +
+-           noffH.initData.size +
+-           noffH.uninitData.size +
+-           UserStackSize;
++    // reject corrupt headers (David)
++    if (noffH.code.size < 0 || noffH.initData.size < 0 ||
++	noffH.uninitData.size < 0 || noffH.code.virtualAddr < 0 ||
++	noffH.initData.virtualAddr < 0 || noffH.uninitData.virtualAddr < 0)
++	return;
+ 
++// how big is address space?
++    size = noffH.code.size + noffH.initData.size + noffH.uninitData.size 
++			+ UserStackSize;	// we need to increase the size
++						// to leave room for the stack
+     numPages = divRoundUp(size, PageSize);
+-
+     if (numPages == 0 || numPages > NumPhysPages) {
+-        numPages = 0;
+-        return;
++	printf("Program too big: needs %d pages, machine has %d\n",
++	       numPages, NumPhysPages);
++	numPages = 0;
++	return;
+     }
+-
+     size = numPages * PageSize;
+ 
+-    DEBUG('a', "Initializing address space, num pages %d, size %d\n",
+-          numPages, size);
++    DEBUG('a', "Initializing address space, num pages %d, size %d\n", 
++					numPages, size);
+ 
+-    pageTable = new TranslationEntry[numPages];
+-
+-    for (i = 0; i < numPages; i++) {
+-        pageTable[i].virtualPage = i;
+-        pageTable[i].physicalPage = i;
+-        pageTable[i].valid = TRUE;
+-        pageTable[i].use = FALSE;
+-        pageTable[i].dirty = FALSE;
+-        pageTable[i].readOnly = FALSE;
++    if (!AllocatePages()) {
++	printf("Not enough memory to load program: needs %d pages, "
++	       "only %d free\n", numPages, memManager->getAvailable());
++	return;
+     }
+ 
+-    bzero(machine->mainMemory, size);
++// zero out every physical page we got, to zero the uninitialized data
++// segment and the stack segment (only OUR pages, not all of memory --
++// other processes are living in the rest of it now)
++    for (i = 0; i < numPages; i++)
++	bzero(&(machine->mainMemory[pageTable[i].physicalPage * PageSize]),
++	      PageSize);
+ 
++// then, copy in the code and data segments into memory
+     if (noffH.code.size > 0) {
+-        executable->ReadAt(
+-            &(machine->mainMemory[noffH.code.virtualAddr]),
+-            noffH.code.size,
+-            noffH.code.inFileAddr);
++        DEBUG('a', "Initializing code segment, at 0x%x, size %d\n", 
++			noffH.code.virtualAddr, noffH.code.size);
++        ReadFile(noffH.code.virtualAddr, executable,
++		 noffH.code.size, noffH.code.inFileAddr);
+     }
+-
+     if (noffH.initData.size > 0) {
+-        executable->ReadAt(
+-            &(machine->mainMemory[noffH.initData.virtualAddr]),
+-            noffH.initData.size,
+-            noffH.initData.inFileAddr);
++        DEBUG('a', "Initializing data segment, at 0x%x, size %d\n", 
++			noffH.initData.virtualAddr, noffH.initData.size);
++        ReadFile(noffH.initData.virtualAddr, executable,
++		 noffH.initData.size, noffH.initData.inFileAddr);
+     }
+ 
++    printf("Loaded Program: %d code | %d data | %d bss\n",
++	   noffH.code.size, noffH.initData.size, noffH.uninitData.size);
++    DEBUG('m', "Address space uses %d pages, %d pages left free\n",
++	  numPages, memManager->getAvailable());
++
+     valid = TRUE;
++}
+ 
+-    printf("Loaded Program: %d code | %d data | %d bss\n",
+-           noffH.code.size,
+-           noffH.initData.size,
+-           noffH.uninitData.size);
++//----------------------------------------------------------------------
++// AddrSpace::AddrSpace(AddrSpace *parentSpace)
++//	Used by the Fork() system call.  Makes a new address space that
++//	is the same size as "parentSpace", gets its own physical pages,
++//	and copies the parent's memory into them page by page.  After
++//	this the two processes have identical but SEPARATE memory --
++//	writes by one are not seen by the other.
++//
++//	If memory is full, IsValid() returns FALSE afterwards.
++//----------------------------------------------------------------------
++
++AddrSpace::AddrSpace(AddrSpace *parentSpace)
++{
++    unsigned int i;
++
++    valid = FALSE;
++    numPages = parentSpace->numPages;
++
++    if (!AllocatePages()) {
++	printf("Not enough memory to fork: needs %d pages, only %d free\n",
++	       numPages, memManager->getAvailable());
++	numPages = 0;
++	return;
++    }
++
++    for (i = 0; i < numPages; i++) {
++	int parentPhys = parentSpace->pageTable[i].physicalPage;
++	int childPhys = pageTable[i].physicalPage;
++
++	bcopy(&(machine->mainMemory[parentPhys * PageSize]),
++	      &(machine->mainMemory[childPhys * PageSize]), PageSize);
++
++	pageTable[i].readOnly = parentSpace->pageTable[i].readOnly;
++    }
++
++    DEBUG('m', "Forked address space: %d pages copied, %d pages left free\n",
++	  numPages, memManager->getAvailable());
++
++    valid = TRUE;
+ }
+ 
+ //----------------------------------------------------------------------
+ // AddrSpace::~AddrSpace
+-// 	Dealloate an address space.  Nothing for now!
++// 	Deallocate an address space: give every physical page back to
++//	the MemoryManager so other processes can use it.
+ //----------------------------------------------------------------------
+ 
+ AddrSpace::~AddrSpace()
+ {
+-    delete[] pageTable;
++    unsigned int i;
++
++    if (pageTable != NULL) {
++	// If the machine is still pointing at our page table, stop it
++	// from pointing at freed memory.
++	if (machine->pageTable == pageTable) {
++	    machine->pageTable = NULL;
++	    machine->pageTableSize = 0;
++	}
++
++	for (i = 0; i < numPages; i++)
++	    if (pageTable[i].valid)
++		memManager->clearPage(pageTable[i].physicalPage);
++	delete [] pageTable;
++	pageTable = NULL;
++    }
+ }
+-bool AddrSpace::IsValid() const
++
++//----------------------------------------------------------------------
++// AddrSpace::IsValid
++//	FALSE if the constructor failed (bad file or not enough memory).
++//----------------------------------------------------------------------
++
++bool
++AddrSpace::IsValid() const
+ {
+     return valid;
+ }
++
++//----------------------------------------------------------------------
++// AddrSpace::Translate
++//	Convert a virtual address in this address space to a physical
++//	address in machine->mainMemory, using our page table.
++//
++//	Returns FALSE (and leaves *physAddr alone) if the address is not
++//	part of this address space.
++//----------------------------------------------------------------------
++
++bool
++AddrSpace::Translate(int virtAddr, int *physAddr)
++{
++    if (virtAddr < 0 || pageTable == NULL)
++	return FALSE;
++
++    unsigned int vpn = (unsigned) virtAddr / PageSize;
++    unsigned int offset = (unsigned) virtAddr % PageSize;
++
++    if (vpn >= numPages || !pageTable[vpn].valid)
++	return FALSE;
++
++    *physAddr = pageTable[vpn].physicalPage * PageSize + offset;
++    return TRUE;
++}
++
++//----------------------------------------------------------------------
++// AddrSpace::ReadFile
++//	Load "size" bytes from "file" (starting at byte "fileAddr") into
++//	this address space starting at virtual address "virtAddr".
++//
++//	Because consecutive virtual pages may be in totally different
++//	physical pages, we read the data into a kernel buffer first and
++//	then copy it over one page-sized piece at a time, translating the
++//	address for each piece.
++//
++//	Returns the number of bytes actually copied into memory.
++//----------------------------------------------------------------------
++
++int
++AddrSpace::ReadFile(int virtAddr, OpenFile *file, int size, int fileAddr)
++{
++    if (size <= 0)
++	return 0;
++
++    char *buffer = new char[size];
++    int bytesRead = file->ReadAt(buffer, size, fileAddr);
++    int copied = 0;
++
++    while (copied < bytesRead) {
++	int physAddr;
++	int vaddr = virtAddr + copied;
++
++	if (!Translate(vaddr, &physAddr)) {
++	    printf("ReadFile: virtual address 0x%x is outside the address "
++		   "space\n", vaddr);
++	    break;
++	}
++
++	// copy up to the end of this page
++	int roomInPage = PageSize - (vaddr % PageSize);
++	int chunk = bytesRead - copied;
++	if (chunk > roomInPage)
++	    chunk = roomInPage;
++
++	bcopy(buffer + copied, &(machine->mainMemory[physAddr]), chunk);
++	copied += chunk;
++    }
++
++    delete [] buffer;
++    return copied;
++}
++
+ //----------------------------------------------------------------------
+ // AddrSpace::InitRegisters
+ // 	Set the initial values for the user-level register set.
+diff --git a/nachos-3.4/code/userprog/addrspace.h b/nachos-3.4/code/userprog/addrspace.h
+index 357e6ba..1b3fc1b 100644
+--- a/nachos-3.4/code/userprog/addrspace.h
++++ b/nachos-3.4/code/userprog/addrspace.h
+@@ -2,9 +2,9 @@
+ //	Data structures to keep track of executing user programs 
+ //	(address spaces).
+ //
+-//	For now, we don't keep any information about address spaces.
+-//	The user level CPU state is saved and restored in the thread
+-//	executing the user program (see thread.h).
++//	Project 2 (Person 2 - Christian): each address space now gets its
++//	own physical pages from the MemoryManager instead of assuming it
++//	owns all of memory, so several processes can be loaded at once.
+ //
+ // Copyright (c) 1992-1993 The Regents of the University of California.
+ // All rights reserved.  See copyright.h for copyright notice and limitation 
+@@ -15,26 +15,50 @@
+ 
+ #include "copyright.h"
+ #include "filesys.h"
++#include "translate.h"
+ 
+ #define UserStackSize		1024 	// increase this as necessary!
+ 
+ class AddrSpace {
+   public:
+-    AddrSpace(OpenFile *executable);
+-    ~AddrSpace();
++    AddrSpace(OpenFile *executable);	// Create an address space,
++					// initializing it with the program
++					// stored in the file "executable"
++    AddrSpace(AddrSpace *parentSpace);	// Fork: create an exact copy of
++					// another address space
++    ~AddrSpace();			// De-allocate an address space
++					// (gives its pages back)
+ 
+-    void InitRegisters();
++    bool IsValid() const;		// FALSE if the file was bad or there
++					// was not enough free memory --
++					// caller must delete the space
++					// and fail
+ 
+-    void SaveState();
+-    void RestoreState();
++    void InitRegisters();		// Initialize user-level CPU registers,
++					// before jumping to user code
+ 
+-    bool IsValid() const;
++    void SaveState();			// Save/restore address space-specific
++    void RestoreState();		// info on a context switch 
++
++    // Virtual -> physical address for the kernel (same math the MMU
++    // does).  Returns FALSE if virtAddr is outside this address space.
++    bool Translate(int virtAddr, int *physAddr);
++
++    // Copy "size" bytes at "fileAddr" in "file" into this address
++    // space starting at virtual address "virtAddr", page by page.
++    // Returns the number of bytes copied.
++    int ReadFile(int virtAddr, OpenFile *file, int size, int fileAddr);
++
++    unsigned int getNumPages() { return numPages; }
+ 
+   private:
+-    TranslationEntry *pageTable;
+-    unsigned int numPages;
++    TranslationEntry *pageTable;	// Assume linear page table translation
++					// for now!
++    unsigned int numPages;		// Number of pages in the virtual 
++					// address space
++    bool valid;				// did we get all the memory we need?
+ 
+-    bool valid;
++    bool AllocatePages();		// grab numPages physical pages
+ };
+ 
+ #endif // ADDRSPACE_H
+diff --git a/nachos-3.4/code/userprog/exception.cc b/nachos-3.4/code/userprog/exception.cc
+index 7f9e4c0..a2795f3 100644
+--- a/nachos-3.4/code/userprog/exception.cc
++++ b/nachos-3.4/code/userprog/exception.cc
+@@ -117,6 +117,74 @@ static void HandleExec(int filenameAddress)
+     ASSERT(FALSE);
+ }
+ 
++//----------------------------------------------------------------------
++// Fork system call  (Person 2 - Christian)
++//
++//	SpaceId Fork(void (*func)());
++//
++//	Creates a child process whose memory is a copy of the parent's,
++//	and starts the child running at user function "func".  The parent
++//	gets the child's PID back (or -1 if there was not enough memory).
++//
++//	The child's function should end by calling Exit(); the child
++//	starts with a copy of the parent's registers, so a plain "return"
++//	from func would jump back into the parent's code.
++//----------------------------------------------------------------------
++
++// First thing the child's kernel thread runs.  Put the copied user
++// registers into the machine, point the PC at "func", and start
++// executing user code in the child's address space.
++static void ForkChildStart(int funcAddr)
++{
++    currentThread->RestoreUserState();		// registers copied from parent
++    currentThread->space->RestoreState();	// use the child's page table
++
++    machine->WriteRegister(PCReg, funcAddr);
++    machine->WriteRegister(NextPCReg, funcAddr + 4);
++    machine->WriteRegister(PrevPCReg, funcAddr - 4);
++
++    machine->Run();				// never returns
++    ASSERT(FALSE);
++}
++
++static int HandleFork(int funcAddr)
++{
++    // 1. Duplicate the parent's address space (new physical pages from
++    //    the MemoryManager, every page copied).
++    AddrSpace *childSpace = new AddrSpace(currentThread->space);
++    if (!childSpace->IsValid()) {
++        delete childSpace;
++        return -1;
++    }
++
++    // 2. Give the child a PID (PCB) so the parent can Join/Kill it.
++    int childPid = RegisterChildProcess(currentThread->processId);
++    if (childPid < 0) {
++        delete childSpace;
++        return -1;
++    }
++
++    // 3. Make the kernel thread that will run the child.
++    Thread *child = new Thread("forked process");
++    child->space = childSpace;
++    child->processId = childPid;
++    child->parentProcessId = currentThread->processId;
++    AttachProcessThread(childPid, child);	// so Kill can find it
++
++    // Copy the parent's CPU registers (the machine still holds them,
++    // since the parent is in the middle of this system call) into the
++    // child's saved register area.
++    child->SaveUserState();
++
++    printf("Process %d Fork: start at address 0x%x with %d pages memory\n",
++           currentThread->processId, funcAddr, childSpace->getNumPages());
++
++    // 4. Put the child on the ready queue.
++    child->Fork(ForkChildStart, funcAddr);
++
++    return childPid;
++}
++
+ //----------------------------------------------------------------------
+ // ExceptionHandler
+ //----------------------------------------------------------------------
+@@ -169,6 +237,14 @@ void ExceptionHandler(ExceptionType which)
+ 
+         machine->WriteRegister(2, status);
+ 
++    } else if (type == SC_Fork) {
++
++        printf("System Call: %d invoked Fork\n", pid);
++
++        int funcAddr = machine->ReadRegister(4);
++
++        machine->WriteRegister(2, HandleFork(funcAddr));
++
+     } else if (type == SC_Exec) {
+ 
+         printf("System Call: %d invoked Exec\n", pid);
+diff --git a/nachos-3.4/code/userprog/memorymanager.cc b/nachos-3.4/code/userprog/memorymanager.cc
+new file mode 100644
+index 0000000..c551fe0
+--- /dev/null
++++ b/nachos-3.4/code/userprog/memorymanager.cc
+@@ -0,0 +1,72 @@
++// memorymanager.cc
++//	Physical page allocator for multiprogramming.
++//
++//	A BitMap with one bit per physical page records which pages are
++//	in use.  Interrupts are turned off while the bitmap is touched so
++//	that a context switch can never hand the same page to two
++//	processes (Lock is not implemented in this version of Nachos).
++//
++//	Person 2 (Christian) - Project 2
++
++#include "copyright.h"
++#include "memorymanager.h"
++#include "system.h"
++
++MemoryManager::MemoryManager(int numPages)
++{
++    totalPages = numPages;
++    pageMap = new BitMap(numPages);
++}
++
++MemoryManager::~MemoryManager()
++{
++    delete pageMap;
++}
++
++//----------------------------------------------------------------------
++// MemoryManager::getPage
++//	Find a free physical page, mark it used and return its number.
++//	Returns -1 when there are no free pages left.
++//----------------------------------------------------------------------
++
++int
++MemoryManager::getPage()
++{
++    IntStatus oldLevel = interrupt->SetLevel(IntOff);
++    int page = pageMap->Find();		// Find() also marks it used
++    (void) interrupt->SetLevel(oldLevel);
++
++    DEBUG('m', "MemoryManager: allocated physical page %d\n", page);
++    return page;
++}
++
++//----------------------------------------------------------------------
++// MemoryManager::clearPage
++//	Mark a physical page as free again.
++//----------------------------------------------------------------------
++
++void
++MemoryManager::clearPage(int pageNum)
++{
++    ASSERT(pageNum >= 0 && pageNum < totalPages);
++
++    IntStatus oldLevel = interrupt->SetLevel(IntOff);
++    pageMap->Clear(pageNum);
++    (void) interrupt->SetLevel(oldLevel);
++
++    DEBUG('m', "MemoryManager: freed physical page %d\n", pageNum);
++}
++
++//----------------------------------------------------------------------
++// MemoryManager::getAvailable
++//	Number of physical pages that are currently free.
++//----------------------------------------------------------------------
++
++int
++MemoryManager::getAvailable()
++{
++    IntStatus oldLevel = interrupt->SetLevel(IntOff);
++    int n = pageMap->NumClear();
++    (void) interrupt->SetLevel(oldLevel);
++    return n;
++}
+diff --git a/nachos-3.4/code/userprog/memorymanager.h b/nachos-3.4/code/userprog/memorymanager.h
+new file mode 100644
+index 0000000..7e2cd8a
+--- /dev/null
++++ b/nachos-3.4/code/userprog/memorymanager.h
+@@ -0,0 +1,33 @@
++// memorymanager.h
++//	Keeps track of which physical pages of main memory are free.
++//
++//	Every AddrSpace asks the MemoryManager for physical pages when it
++//	is created (or forked) and gives them back when it is destroyed,
++//	so several user processes can be in memory at the same time.
++//
++//	Person 2 (Christian) - Project 2
++
++#ifndef MEMORYMANAGER_H
++#define MEMORYMANAGER_H
++
++#include "copyright.h"
++#include "bitmap.h"
++
++class MemoryManager {
++  public:
++    MemoryManager(int numPages);	// manage "numPages" physical pages
++    ~MemoryManager();
++
++    int getPage();			// allocate a free physical page;
++					// returns its number, or -1 if
++					// memory is full
++    void clearPage(int pageNum);	// give a physical page back
++    int getAvailable();			// how many pages are still free
++    int getTotal() { return totalPages; }
++
++  private:
++    BitMap *pageMap;			// bit set = page in use
++    int totalPages;
++};
++
++#endif // MEMORYMANAGER_H
+diff --git a/nachos-3.4/code/userprog/progtest.cc b/nachos-3.4/code/userprog/progtest.cc
+index 7112fbb..1894752 100644
+--- a/nachos-3.4/code/userprog/progtest.cc
++++ b/nachos-3.4/code/userprog/progtest.cc
+@@ -32,6 +32,12 @@ StartProcess(char *filename)
+ 	return;
+     }
+     space = new AddrSpace(executable);    
++    if (!space->IsValid()) {		// Project 2: bad file or out of memory
++	printf("Unable to load %s\n", filename);
++	delete space;
++	delete executable;
++	return;
++    }
+     currentThread->space = space;
+ if (currentThread->processId == -1) {
+     currentThread->processId = 0;
+diff --git a/nachos-3.4/code/userprog/syscall.h b/nachos-3.4/code/userprog/syscall.h
+index fa4470a..7d6a88b 100644
+--- a/nachos-3.4/code/userprog/syscall.h
++++ b/nachos-3.4/code/userprog/syscall.h
+@@ -115,8 +115,10 @@ void Close(OpenFileId id);
+  * threads to run within a user program. 
+  */
+ 
+-/* Fork a thread to run a procedure ("func") in the *same* address space 
+- * as the current thread.
++/* Project 2: Fork creates a child PROCESS with a *copy* of the current
++ * process's address space and starts it running "func".  Returns the
++ * child's PID to the parent (-1 if there is not enough memory).
++ * "func" should finish by calling Exit().
+  */
+ SpaceId Fork(void (*func)());
+ 
+-- 
+2.43.0
+

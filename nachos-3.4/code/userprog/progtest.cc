@@ -32,6 +32,12 @@ StartProcess(char *filename)
 	return;
     }
     space = new AddrSpace(executable);    
+    if (!space->IsValid()) {		// Project 2: bad file or out of memory
+	printf("Unable to load %s\n", filename);
+	delete space;
+	delete executable;
+	return;
+    }
     currentThread->space = space;
 if (currentThread->processId == -1) {
     currentThread->processId = 0;

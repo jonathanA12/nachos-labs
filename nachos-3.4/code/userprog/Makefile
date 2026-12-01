@@ -25,6 +25,11 @@ C_OFILES = $(THREAD_O) $(USERPROG_O)
 include ../Makefile.common
 include ../Makefile.dep
 #-----------------------------------------------------------------
+# Project 2: rule for the new Memory Manager so "make nachos" works even
+# before "make depend" is re-run (make depend will regenerate it).
+memorymanager.o: ../userprog/memorymanager.cc ../userprog/memorymanager.h \
+ ../userprog/bitmap.h ../threads/system.h
+
 # DO NOT DELETE THIS LINE -- make depend uses it
 # DEPENDENCIES MUST END AT END OF FILE
 main.o: ../threads/main.cc /usr/include/stdc-predef.h \

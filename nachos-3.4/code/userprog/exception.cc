@@ -118,6 +118,74 @@ static void HandleExec(int filenameAddress)
 }
 
 //----------------------------------------------------------------------
+// Fork system call  (Person 2 - Christian)
+//
+//	SpaceId Fork(void (*func)());
+//
+//	Creates a child process whose memory is a copy of the parent's,
+//	and starts the child running at user function "func".  The parent
+//	gets the child's PID back (or -1 if there was not enough memory).
+//
+//	The child's function should end by calling Exit(); the child
+//	starts with a copy of the parent's registers, so a plain "return"
+//	from func would jump back into the parent's code.
+//----------------------------------------------------------------------
+
+// First thing the child's kernel thread runs.  Put the copied user
+// registers into the machine, point the PC at "func", and start
+// executing user code in the child's address space.
+static void ForkChildStart(int funcAddr)
+{
+    currentThread->RestoreUserState();		// registers copied from parent
+    currentThread->space->RestoreState();	// use the child's page table
+
+    machine->WriteRegister(PCReg, funcAddr);
+    machine->WriteRegister(NextPCReg, funcAddr + 4);
+    machine->WriteRegister(PrevPCReg, funcAddr - 4);
+
+    machine->Run();				// never returns
+    ASSERT(FALSE);
+}
+
+static int HandleFork(int funcAddr)
+{
+    // 1. Duplicate the parent's address space (new physical pages from
+    //    the MemoryManager, every page copied).
+    AddrSpace *childSpace = new AddrSpace(currentThread->space);
+    if (!childSpace->IsValid()) {
+        delete childSpace;
+        return -1;
+    }
+
+    // 2. Give the child a PID (PCB) so the parent can Join/Kill it.
+    int childPid = RegisterChildProcess(currentThread->processId);
+    if (childPid < 0) {
+        delete childSpace;
+        return -1;
+    }
+
+    // 3. Make the kernel thread that will run the child.
+    Thread *child = new Thread("forked process");
+    child->space = childSpace;
+    child->processId = childPid;
+    child->parentProcessId = currentThread->processId;
+    AttachProcessThread(childPid, child);	// so Kill can find it
+
+    // Copy the parent's CPU registers (the machine still holds them,
+    // since the parent is in the middle of this system call) into the
+    // child's saved register area.
+    child->SaveUserState();
+
+    printf("Process %d Fork: start at address 0x%x with %d pages memory\n",
+           currentThread->processId, funcAddr, childSpace->getNumPages());
+
+    // 4. Put the child on the ready queue.
+    child->Fork(ForkChildStart, funcAddr);
+
+    return childPid;
+}
+
+//----------------------------------------------------------------------
 // ExceptionHandler
 //----------------------------------------------------------------------
 
@@ -168,6 +236,14 @@ void ExceptionHandler(ExceptionType which)
         int status = JoinChildProcess(pid, childPid);
 
         machine->WriteRegister(2, status);
+
+    } else if (type == SC_Fork) {
+
+        printf("System Call: %d invoked Fork\n", pid);
+
+        int funcAddr = machine->ReadRegister(4);
+
+        machine->WriteRegister(2, HandleFork(funcAddr));
 
     } else if (type == SC_Exec) {
 

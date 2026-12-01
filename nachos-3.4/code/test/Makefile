@@ -35,7 +35,9 @@ CPP = gcc -m32 -E
 INCDIR =-I../userprog -I../threads
 CFLAGS = -G 0 -c $(INCDIR)
 
-all: halt shell matmult sort
+all: halt shell matmult sort exit_test yield_test join_invalid_test \
+	fork_test fork_multi_test fork_memory_test fork_limit_test \
+	exec_test exec_target exec_invalid_test kill_test
 
 start.o: start.s ../userprog/syscall.h
 	$(CPP) $(CPPFLAGS) start.c > strt.s
@@ -83,3 +85,51 @@ join_invalid_test.o: join_invalid_test.c
 join_invalid_test: join_invalid_test.o start.o
 	$(LD) $(LDFLAGS) start.o join_invalid_test.o -o join_invalid_test.coff
 	../bin/coff2noff join_invalid_test.coff join_invalid_test
+
+fork_test.o: fork_test.c
+	$(CC) $(CFLAGS) -c fork_test.c
+fork_test: fork_test.o start.o
+	$(LD) $(LDFLAGS) start.o fork_test.o -o fork_test.coff
+	../bin/coff2noff fork_test.coff fork_test
+
+fork_multi_test.o: fork_multi_test.c
+	$(CC) $(CFLAGS) -c fork_multi_test.c
+fork_multi_test: fork_multi_test.o start.o
+	$(LD) $(LDFLAGS) start.o fork_multi_test.o -o fork_multi_test.coff
+	../bin/coff2noff fork_multi_test.coff fork_multi_test
+
+fork_memory_test.o: fork_memory_test.c
+	$(CC) $(CFLAGS) -c fork_memory_test.c
+fork_memory_test: fork_memory_test.o start.o
+	$(LD) $(LDFLAGS) start.o fork_memory_test.o -o fork_memory_test.coff
+	../bin/coff2noff fork_memory_test.coff fork_memory_test
+
+fork_limit_test.o: fork_limit_test.c
+	$(CC) $(CFLAGS) -c fork_limit_test.c
+fork_limit_test: fork_limit_test.o start.o
+	$(LD) $(LDFLAGS) start.o fork_limit_test.o -o fork_limit_test.coff
+	../bin/coff2noff fork_limit_test.coff fork_limit_test
+
+exec_test.o: exec_test.c
+	$(CC) $(CFLAGS) -c exec_test.c
+exec_test: exec_test.o start.o
+	$(LD) $(LDFLAGS) start.o exec_test.o -o exec_test.coff
+	../bin/coff2noff exec_test.coff exec_test
+
+exec_target.o: exec_target.c
+	$(CC) $(CFLAGS) -c exec_target.c
+exec_target: exec_target.o start.o
+	$(LD) $(LDFLAGS) start.o exec_target.o -o exec_target.coff
+	../bin/coff2noff exec_target.coff exec_target
+
+exec_invalid_test.o: exec_invalid_test.c
+	$(CC) $(CFLAGS) -c exec_invalid_test.c
+exec_invalid_test: exec_invalid_test.o start.o
+	$(LD) $(LDFLAGS) start.o exec_invalid_test.o -o exec_invalid_test.coff
+	../bin/coff2noff exec_invalid_test.coff exec_invalid_test
+
+kill_test.o: kill_test.c
+	$(CC) $(CFLAGS) -c kill_test.c
+kill_test: kill_test.o start.o
+	$(LD) $(LDFLAGS) start.o kill_test.o -o kill_test.coff
+	../bin/coff2noff kill_test.coff kill_test

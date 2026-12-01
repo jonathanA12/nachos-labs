@@ -115,8 +115,10 @@ void Close(OpenFileId id);
  * threads to run within a user program. 
  */
 
-/* Fork a thread to run a procedure ("func") in the *same* address space 
- * as the current thread.
+/* Project 2: Fork creates a child PROCESS with a *copy* of the current
+ * process's address space and starts it running "func".  Returns the
+ * child's PID to the parent (-1 if there is not enough memory).
+ * "func" should finish by calling Exit().
  */
 SpaceId Fork(void (*func)());
 

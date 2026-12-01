@@ -10,6 +10,8 @@ void victim()
 int main()
 {
     SpaceId victimPid;
+    int status;     /* declared at top: old MIPS gcc (C89) rejects
+                       declarations after statements */
 
     victimPid = Fork(victim);
 
@@ -23,7 +25,7 @@ int main()
         Exit(2);
     }
 
-    int status = Join(victimPid);
+    status = Join(victimPid);
 
     if (status != -1) {
         Exit(3);

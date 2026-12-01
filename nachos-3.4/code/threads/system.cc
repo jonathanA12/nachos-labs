@@ -32,6 +32,7 @@ SynchDisk   *synchDisk;
 
 #ifdef USER_PROGRAM	// requires either FILESYS or FILESYS_STUB
 Machine *machine;	// user program memory and registers
+MemoryManager *memManager;	// Project 2: tracks free physical pages
 #endif
 
 #ifdef NETWORK
@@ -157,6 +158,7 @@ nextProcessId = 1;
     
 #ifdef USER_PROGRAM
     machine = new Machine(debugUserProg);	// this must come first
+    memManager = new MemoryManager(NumPhysPages);	// Project 2
 #endif
 
 #ifdef FILESYS
@@ -186,6 +188,8 @@ Cleanup()
     
 #ifdef USER_PROGRAM
     delete machine;
+    delete memManager;		// Project 2
+    memManager = NULL;
 
     ProcessInfo *info = processList;
     while (info != NULL) {
